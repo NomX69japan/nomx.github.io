@@ -2401,6 +2401,7 @@
       font-size: 11px;
     }
   }
+.ng-mark { display:inline-block; margin-left:6px; width:16px; height:16px; line-height:16px; text-align:center; font-size:11px; font-weight:bold; color:#fff; background:#c0392b; border-radius:50%; vertical-align:middle; }
 </style>
 </head>
 <body>
@@ -2662,6 +2663,16 @@
       </details>
 
       <details class="settings-section">
+        <summary>📝 NGリスト</summary>
+        <div class="body">
+          <p style="font-size:12px; color:var(--text-sub); margin:0 0 8px;">
+            キャスト→お客様、お客様→キャストの記録を、理由つきで管理します。フロアや稼働卓には表示されません。
+          </p>
+          <button class="btn btn-sm" onclick="openNgListModal()">📝 リストを開く</button>
+        </div>
+      </details>
+
+      <details class="settings-section">
         <summary>👥 キャスト管理</summary>
         <div class="body">
           <div style="display:flex; gap:6px; margin-bottom:10px;">
@@ -2914,6 +2925,7 @@ function buildPersistData() {
     closedSessions: state.closedSessions || {},
     castOff: state.castOff || {},
     inventoryItems: state.inventoryItems || [],
+    ngList: state.ngList || [],
     stocktakes: state.stocktakes || [],
     _updatedAt: Date.now()
   };
@@ -3001,6 +3013,11 @@ function purgeRemovedData() {
     const before = state.inventoryItems.length;
     state.inventoryItems = state.inventoryItems.filter(i => !i.removed);
     count += before - state.inventoryItems.length;
+  }
+  if (Array.isArray(state.ngList)) {
+    const before = state.ngList.length;
+    state.ngList = state.ngList.filter(r => !r.removed);
+    count += before - state.ngList.length;
   }
   if (Array.isArray(state.stocktakes)) {
     const before = state.stocktakes.length;
@@ -3140,6 +3157,7 @@ function persistLoad() {
     if (data.closedSessions && typeof data.closedSessions === 'object') state.closedSessions = data.closedSessions;
     if (Array.isArray(data.inventoryItems)) state.inventoryItems = data.inventoryItems;
     if (Array.isArray(data.stocktakes)) state.stocktakes = data.stocktakes;
+    if (Array.isArray(data.ngList)) state.ngList = data.ngList;
   } catch(e) {
     console.error('persistLoad failed', e);
   }
@@ -3160,9 +3178,20 @@ const ALERT_10_MIN = 10;           // 残りこの分数で延長確認
 // ===== アプリバージョン & リリースノート =====
 // 新リリース時は APP_VERSION を上げ、RELEASE_NOTES の先頭に追記する。
 // 起動時に LS_LAST_SEEN_VERSION より新しければポップアップで通知する。
-const APP_VERSION = '2026.08.28';
+const APP_VERSION = '2026.08.29';
 const LS_LAST_SEEN_VERSION = 'tao_lite_last_seen_version';
 const RELEASE_NOTES = [
+  {
+    version: '2026.08.29',
+    date: '2026-08-29',
+    title: '📝 NGリストを追加',
+    items: [
+      '設定の「NGリスト」から開きます。フロアや稼働卓には表示されません',
+      'キャスト→お客様、お客様→キャストの2種類を、理由つきで追加・編集・削除できます',
+      '入店・予約の担当キャスト選択で、NGの組み合わせがある場合だけ、名前の横に小さな赤い印が付きます（文字は出ません）',
+      '登録内容は全端末に同期されます'
+    ]
+  },
   {
     version: '2026.08.28',
     date: '2026-08-28',
@@ -4320,6 +4349,7 @@ const state = {
   castOff: {},        // キャストの実際の上がり記録 { "営業日_castId": 上がり時刻 }。負値＝取消
   inventoryItems: [], // 在庫品目 {id, name, category, qty, sortOrder, _created, _updated, removed}
   stocktakes: [],      // 棚卸し記録 {id, date, note, items:[{itemId,name,category,qty}], _created, _updated, removed}
+  ngList: [],         // NGリスト {id, dir:'c2k'|'k2c', castId, custId, reason, _created, _updated, removed}
   weekOffset: 0,
 };
 
@@ -7341,6 +7371,182 @@ function getDateSummary(dateStr) {
 }
 
 // メインのカレンダー描画
+// ===== リスト（NG管理）v2026.08.29 =====
+// state.ngList: [{id, dir:'k2c'|'c2k', castId, custId, reason, _created, _updated, removed}]
+//   c2k = キャスト → お客様（キャストがそのお客様をNG）
+//   k2c = お客様 → キャスト（お客様がそのキャストをNG）
+// 設定内のボタンからだけ開く。フロア・稼働卓には出さない。入店・予約の担当選択に小さな印だけ付ける。
+function ngActiveList() {
+  return (state.ngList || []).filter(r => r && !r.removed);
+}
+// その組み合わせ（方向を問わず）にNGがあるか
+function ngHasPair(custId, castId) {
+  if (!custId || !castId) return false;
+  return ngActiveList().some(r => r.custId === custId && r.castId === castId);
+}
+function ngMarkHtml(custId, castId) {
+  return ngHasPair(custId, castId) ? '<span class="ng-mark" aria-hidden="true">!</span>' : '';
+}
+function ngCastName(id) {
+  const c = (state.casts || []).find(x => x.id === id);
+  return c ? c.name : '（削除済み）';
+}
+function ngCustName(id) {
+  const c = (state.customers || []).find(x => x.id === id);
+  return c ? withSan(displayName(c)) : '（削除済み）';
+}
+
+function openNgListModal() {
+  const old = document.getElementById('ngListBg');
+  if (old) old.remove();
+  const bg = document.createElement('div');
+  bg.className = 'modal-bg active';
+  bg.id = 'ngListBg';
+  bg.style.zIndex = '2100';
+  let dir = 'c2k';        // 表示中の方向
+  let editId = null;      // 編集中のレコードID（null=新規）
+  let formCast = '';
+  let formCust = '';
+  let formReason = '';
+  let search = '';
+  const close = () => bg.remove();
+
+  const render = () => {
+    const casts = (state.casts || []).filter(c => !c.removed && !c.helper).slice().sort((a, b) => {
+      const sa = (a.sortOrder == null) ? 1e9 : a.sortOrder;
+      const sb = (b.sortOrder == null) ? 1e9 : b.sortOrder;
+      return sa - sb;
+    });
+    const rows = ngActiveList().filter(r => r.dir === dir)
+      .slice().sort((a, b) => (b._updated || 0) - (a._updated || 0));
+    const fromLabel = dir === 'c2k' ? 'キャスト' : 'お客様';
+    const toLabel = dir === 'c2k' ? 'お客様' : 'キャスト';
+    const listHtml = rows.map(r => {
+      const from = dir === 'c2k' ? ngCastName(r.castId) : ngCustName(r.custId);
+      const to = dir === 'c2k' ? ngCustName(r.custId) : ngCastName(r.castId);
+      const sel = r.id === editId ? 'background:var(--surface-alt);' : '';
+      return `<div data-ng-edit="${escapeHtml(r.id)}" style="padding:10px 8px; border-bottom:1px solid var(--border); cursor:pointer; ${sel}">
+        <div style="font-size:17px; font-weight:bold;">${escapeHtml(from)} <span style="color:var(--text-muted);">→</span> ${escapeHtml(to)}</div>
+        <div style="font-size:14px; color:var(--text); margin-top:2px; white-space:pre-wrap;">${r.reason ? escapeHtml(r.reason) : '<span style="color:var(--text-muted);">理由の記録なし</span>'}</div>
+      </div>`;
+    }).join('');
+
+    // お客様／キャストの選択欄（方向で入れ替わる）
+    const castSelect = `<select id="ngFormCast" style="width:100%; font-size:16px; padding:8px;">
+        <option value="">キャストを選択</option>
+        ${casts.map(c => `<option value="${escapeHtml(c.id)}"${c.id === formCast ? ' selected' : ''}>${escapeHtml(c.name)}</option>`).join('')}
+      </select>`;
+    const q = search.trim().toLowerCase();
+    const custMatches = q ? (state.customers || []).filter(c => !c.removed).filter(c =>
+      [c.name, c.kana, c.nickname].some(v => v && String(v).toLowerCase().includes(q))).slice(0, 8) : [];
+    const selectedCustHtml = formCust
+      ? `<div style="padding:8px 10px; border:1px solid var(--border); border-radius:6px; font-size:16px; display:flex; align-items:center; gap:8px;">
+           <span style="flex:1;">${escapeHtml(ngCustName(formCust))}</span>
+           <button type="button" class="btn-sub btn-sm" data-ng-clearcust>変更</button>
+         </div>`
+      : `<input type="text" id="ngCustSearch" value="${escapeHtml(search)}" placeholder="お客様の名前で検索" style="width:100%; font-size:16px; padding:8px;">
+         ${custMatches.map(c => `<div data-ng-pickcust="${escapeHtml(c.id)}" style="padding:9px 10px; border-bottom:1px solid var(--border); cursor:pointer; font-size:16px;">${escapeHtml(withSan(displayName(c)))}</div>`).join('')}`;
+
+    const fromField = dir === 'c2k' ? castSelect : selectedCustHtml;
+    const toField = dir === 'c2k' ? selectedCustHtml : castSelect;
+
+    bg.innerHTML = `
+      <div class="modal" style="max-width:560px;">
+        <h3 style="margin-top:0;">📝 NGリスト</h3>
+        <div style="display:flex; gap:6px; margin-bottom:10px;">
+          <button type="button" class="${dir === 'c2k' ? 'btn' : 'btn-sub'} btn-sm" data-ng-dir="c2k" style="flex:1;">キャスト → お客様</button>
+          <button type="button" class="${dir === 'k2c' ? 'btn' : 'btn-sub'} btn-sm" data-ng-dir="k2c" style="flex:1;">お客様 → キャスト</button>
+        </div>
+        <div style="max-height:34vh; overflow-y:auto; border:1px solid var(--border); border-radius:8px; margin-bottom:10px;">
+          ${listHtml || '<div style="padding:18px; text-align:center; color:var(--text-muted);">登録はありません</div>'}
+        </div>
+        <div style="padding:10px; background:var(--surface-alt); border-radius:8px;">
+          <div style="font-weight:bold; margin-bottom:6px;">${editId ? '編集' : '追加'}</div>
+          <div style="font-size:12px; color:var(--text-sub); margin:4px 0 2px;">${fromLabel}</div>
+          ${fromField}
+          <div style="font-size:12px; color:var(--text-sub); margin:8px 0 2px;">NGにする${toLabel}</div>
+          ${toField}
+          <div style="font-size:12px; color:var(--text-sub); margin:8px 0 2px;">理由</div>
+          <textarea id="ngFormReason" rows="3" style="width:100%; font-size:16px; padding:8px;" placeholder="理由を記録">${escapeHtml(formReason)}</textarea>
+          <div style="display:flex; gap:6px; margin-top:8px;">
+            <button type="button" class="btn btn-sm" data-ng-save style="flex:1;">${editId ? '更新' : '追加'}</button>
+            ${editId ? '<button type="button" class="btn-danger btn-sm" data-ng-delete>削除</button><button type="button" class="btn-sub btn-sm" data-ng-new>新規に戻る</button>' : ''}
+          </div>
+        </div>
+        <div class="modal-footer" style="margin-top:10px;">
+          <button type="button" class="btn-sub btn-sm" data-close>閉じる</button>
+        </div>
+      </div>`;
+    const si = bg.querySelector('#ngCustSearch');
+    if (si) {
+      si.addEventListener('input', () => {
+        search = si.value;
+        syncForm();
+        const pos = si.selectionStart;
+        render();
+        const ni = bg.querySelector('#ngCustSearch');
+        if (ni) { ni.focus(); try { ni.setSelectionRange(pos, pos); } catch(e) {} }
+      });
+    }
+  };
+  const syncForm = () => {
+    const cs = bg.querySelector('#ngFormCast');
+    if (cs) formCast = cs.value;
+    const rs = bg.querySelector('#ngFormReason');
+    if (rs) formReason = rs.value;
+  };
+  const resetForm = () => { editId = null; formCast = ''; formCust = ''; formReason = ''; search = ''; };
+
+  bg.addEventListener('click', (ev) => {
+    const t = ev.target;
+    if (t === bg || (t.hasAttribute && t.hasAttribute('data-close'))) { close(); return; }
+    const dirBtn = t.closest('[data-ng-dir]');
+    if (dirBtn) { syncForm(); dir = dirBtn.getAttribute('data-ng-dir'); resetForm(); render(); return; }
+    const editEl = t.closest('[data-ng-edit]');
+    if (editEl) {
+      const r = (state.ngList || []).find(x => x.id === editEl.getAttribute('data-ng-edit'));
+      if (r) { editId = r.id; formCast = r.castId; formCust = r.custId; formReason = r.reason || ''; search = ''; render(); }
+      return;
+    }
+    const pick = t.closest('[data-ng-pickcust]');
+    if (pick) { syncForm(); formCust = pick.getAttribute('data-ng-pickcust'); search = ''; render(); return; }
+    if (t.closest('[data-ng-clearcust]')) { syncForm(); formCust = ''; render(); return; }
+    if (t.closest('[data-ng-new]')) { resetForm(); render(); return; }
+    if (t.closest('[data-ng-delete]')) {
+      const r = (state.ngList || []).find(x => x.id === editId);
+      if (!r) return;
+      if (!confirm('この登録を削除しますか？')) return;
+      r.removed = true; r._updated = Date.now();
+      persistSave();
+      resetForm(); render();
+      return;
+    }
+    if (t.closest('[data-ng-save]')) {
+      syncForm();
+      if (!formCast) { alert('キャストを選択してください'); return; }
+      if (!formCust) { alert('お客様を選択してください'); return; }
+      if (!Array.isArray(state.ngList)) state.ngList = [];
+      const now = Date.now();
+      if (editId) {
+        const r = state.ngList.find(x => x.id === editId);
+        if (r) { r.castId = formCast; r.custId = formCust; r.reason = formReason.trim(); r._updated = now; }
+      } else {
+        // 同じ方向・同じ組み合わせが既にあれば理由だけ更新（重複登録を防ぐ）
+        const dup = state.ngList.find(x => !x.removed && x.dir === dir && x.castId === formCast && x.custId === formCust);
+        if (dup) { dup.reason = formReason.trim() || dup.reason; dup._updated = now; }
+        else state.ngList.push({ id: genId('ng'), dir, castId: formCast, custId: formCust,
+          reason: formReason.trim(), _created: now, _updated: now, removed: false });
+      }
+      persistSave();
+      resetForm(); render();
+      showToast('保存しました', 'normal');
+      return;
+    }
+  });
+  document.body.appendChild(bg);
+  render();
+}
+
 // ===== 在庫管理 =====
 let invActiveTab = 'items';
 function switchInvTab(tab) {
@@ -8593,7 +8799,7 @@ function buildGuestCardHtml(guest, idx, isOccupied) {
       return `<div class="cast-pick-row${checked?' picked':''}" data-cast-id="${c.id}">
         <label class="small-label" style="margin:0; flex:1; min-width:0;">
           <input type="checkbox" value="${c.id}" ${checked} class="gc-cast-pick" data-cast-pick="${c.id}">
-          ${escapeHtml(c.name)}${trialBadge}
+          ${escapeHtml(c.name)}${trialBadge}${ngMarkHtml(guest.customerId, c.id)}
         </label>
         <label class="small-label dohan-toggle ${isDohan?'is-dohan':''}" title="同伴" style="margin:0;">
           <input type="checkbox" class="gc-cast-dohan" data-cast-dohan="${c.id}" ${isDohan?'checked':''}>
@@ -11988,7 +12194,7 @@ function buildResvGuestCardHtml(guest, idx) {
     return `<div class="cast-pick-row${checked?' picked':''}" data-guest-id="${guest.id}" data-cast-id="${c.id}">
       <label class="small-label" style="margin:0; flex:1; min-width:0;">
         <input type="checkbox" value="${c.id}" ${checked} class="rg-cast-pick" data-guest-id="${guest.id}" data-cast-id="${c.id}">
-        ${escapeHtml(c.name)}${trialBadge}
+        ${escapeHtml(c.name)}${trialBadge}${ngMarkHtml(guest.customerId, c.id)}
       </label>
       <label class="dohan-toggle ${isDohan?'is-dohan':''}" data-guest-id="${guest.id}" data-cast-id="${c.id}" title="同伴">
         <input type="checkbox" class="rg-cast-dohan" data-guest-id="${guest.id}" data-cast-id="${c.id}" ${isDohan?'checked':''}>
@@ -13685,6 +13891,7 @@ function exportBackup() {
     closedSessions: state.closedSessions || {},
     castOff: state.castOff || {},
     inventoryItems: state.inventoryItems || [],
+    ngList: state.ngList || [],
     stocktakes: state.stocktakes || [],
     _exportedAt: Date.now()
   };
@@ -13719,6 +13926,7 @@ function importBackup(e) {
     if (data.closedSessions && typeof data.closedSessions === 'object') state.closedSessions = data.closedSessions;
     if (Array.isArray(data.inventoryItems)) state.inventoryItems = data.inventoryItems;
     if (Array.isArray(data.stocktakes)) state.stocktakes = data.stocktakes;
+    if (Array.isArray(data.ngList)) state.ngList = data.ngList;
       persistSave();
       alert('復元しました');
       location.reload();
@@ -14194,6 +14402,17 @@ function applyServerData(payload) {
     });
   }
   // 棚卸し記録：IDベース（基本追記のみ、削除はremovedフラグで判定）
+  // NGリスト：IDベース（_updated比較、削除はremovedフラグ）
+  if (Array.isArray(payload.ngList)) {
+    if (!Array.isArray(state.ngList)) state.ngList = [];
+    payload.ngList.forEach(rn => {
+      if (!rn || !rn.id) return;
+      const idx = state.ngList.findIndex(x => x.id === rn.id);
+      if (idx >= 0) {
+        if ((rn._updated || 0) >= (state.ngList[idx]._updated || 0)) state.ngList[idx] = rn;
+      } else state.ngList.push(rn);
+    });
+  }
   if (Array.isArray(payload.stocktakes)) {
     if (!Array.isArray(state.stocktakes)) state.stocktakes = [];
     payload.stocktakes.forEach(rs => {
@@ -14351,6 +14570,7 @@ function buildSaveData() {
     closedSessions: state.closedSessions || {},
     castOff: state.castOff || {},
     inventoryItems: state.inventoryItems || [],
+    ngList: state.ngList || [],
     stocktakes: state.stocktakes || [],
     _updatedAt: Date.now(),
     _lastWriter: getDeviceLabel(),       // 最後に書き込んだ端末の表示名
@@ -14551,6 +14771,17 @@ function mergeServerPayload(payload) {
       if (idx >= 0) {
         if ((ri._updated || 0) >= (state.inventoryItems[idx]._updated || 0)) state.inventoryItems[idx] = ri;
       } else state.inventoryItems.push(ri);
+    });
+  }
+  // NGリスト：IDベース（_updated比較、削除はremovedフラグ）
+  if (Array.isArray(payload.ngList)) {
+    if (!Array.isArray(state.ngList)) state.ngList = [];
+    payload.ngList.forEach(rn => {
+      if (!rn || !rn.id) return;
+      const idx = state.ngList.findIndex(x => x.id === rn.id);
+      if (idx >= 0) {
+        if ((rn._updated || 0) >= (state.ngList[idx]._updated || 0)) state.ngList[idx] = rn;
+      } else state.ngList.push(rn);
     });
   }
   if (Array.isArray(payload.stocktakes)) {
@@ -15088,6 +15319,7 @@ try {
     closedSessions: state.closedSessions || {},
     castOff: state.castOff || {},
     inventoryItems: state.inventoryItems || [],
+    ngList: state.ngList || [],
     stocktakes: state.stocktakes || [],
     _updatedAt: Date.now()
   }));
