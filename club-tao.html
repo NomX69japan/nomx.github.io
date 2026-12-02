@@ -2402,6 +2402,33 @@
     }
   }
 .ng-mark { display:inline-block; margin-left:6px; width:16px; height:16px; line-height:16px; text-align:center; font-size:11px; font-weight:bold; color:#fff; background:#c0392b; border-radius:50%; vertical-align:middle; }
+  /* 個室見出し＋洋室分割ボタン */
+  .floor-section-head {
+    display: flex; align-items: center; gap: 8px;
+    justify-content: space-between; flex-shrink: 0;
+  }
+  .floor-section-head h3 { margin-bottom: 10px; }
+  #yoshitsuSplitBtn { white-space: nowrap; margin-bottom: 10px; }
+  /* 洋室分割中：個室を2列にし、和室は横幅いっぱい */
+  .table-grid.private.split {
+    grid-template-columns: repeat(2, 1fr);
+    grid-template-rows: none;
+    grid-auto-rows: minmax(110px, 1fr);
+  }
+  .table-grid.private.split .washitsu-card { grid-column: 1 / -1; }
+  /* 分割中は個室エリアを広げて、カードが細くなりすぎないようにする */
+  .floor-layout.private-split { grid-template-columns: 3fr 2fr; }
+  @media (max-width: 900px) {
+    .page#page-floor .floor-layout.private-split { grid-template-columns: 3fr 2fr; }
+    .page#page-floor .table-grid.private.split {
+      grid-template-columns: repeat(2, 1fr);
+      grid-template-rows: none;
+      grid-auto-rows: minmax(min-content, 1fr);
+    }
+    .page#page-floor .floor-section-head h3,
+    .page#page-floor #yoshitsuSplitBtn { margin-bottom: 4px; }
+    #yoshitsuSplitBtn { font-size: 11px; padding: 3px 6px; }
+  }
 </style>
 </head>
 <body>
@@ -2463,7 +2490,10 @@
           <div class="table-grid" id="tablesNormal"></div>
         </div>
         <div class="floor-section">
-          <h3>個室</h3>
+          <div class="floor-section-head">
+            <h3>個室</h3>
+            <button type="button" class="btn-sub btn-sm" id="yoshitsuSplitBtn" onclick="toggleYoshitsuSplit()">＋ 洋室を分ける</button>
+          </div>
           <div class="table-grid private" id="tablesPrivate"></div>
         </div>
       </div>
@@ -2926,6 +2956,7 @@ function buildPersistData() {
     castOff: state.castOff || {},
     inventoryItems: state.inventoryItems || [],
     ngList: state.ngList || [],
+    yoshitsuSplit: state.yoshitsuSplit || { on:false, _u:0 },
     stocktakes: state.stocktakes || [],
     _updatedAt: Date.now()
   };
@@ -3158,19 +3189,89 @@ function persistLoad() {
     if (Array.isArray(data.inventoryItems)) state.inventoryItems = data.inventoryItems;
     if (Array.isArray(data.stocktakes)) state.stocktakes = data.stocktakes;
     if (Array.isArray(data.ngList)) state.ngList = data.ngList;
+    if (data.yoshitsuSplit && typeof data.yoshitsuSplit === 'object') state.yoshitsuSplit = data.yoshitsuSplit;
   } catch(e) {
     console.error('persistLoad failed', e);
   }
 }
 
 // ---------- Default state ----------
-const DEFAULT_TABLES = [
+// 全テーブルの定義（洋室の分割分を含む）。
+// 洋室は普段1組だが、繁忙期は相席のため洋室1〜6に分けて使う（v2026.08.30）。
+// 分割していない間、洋室2〜6は一覧に出さない（ただし使用中のものは安全のため必ず出す）。
+const YOSHITSU_SUB_IDS = ['YOSHITSU2','YOSHITSU3','YOSHITSU4','YOSHITSU5','YOSHITSU6'];
+const ALL_TABLES = [
   // 通常卓4列×3
   ...['T1','T2','T3','T4','T5','T6','T7','T8','T9','T10','T11','T12'].map(id=>({ id, name:id, type:'normal' })),
   // 個室
   { id:'WASHITSU', name:'和室', type:'private' },
   { id:'YOSHITSU', name:'洋室', type:'private' },
+  ...YOSHITSU_SUB_IDS.map((id, i) => ({ id, name:'洋室' + (i + 2), type:'private', yoshitsuSub:true })),
 ];
+// 洋室を分割中か
+function isYoshitsuSplit() {
+  return !!(state && state.yoshitsuSplit && state.yoshitsuSplit.on);
+}
+// 実際に画面・集計で使うテーブル一覧。
+// DEFAULT_TABLES は既存コードが配列として参照しているため、getter で同じ使い勝手のまま差し替える。
+function buildActiveTableList() {
+  const split = isYoshitsuSplit();
+  return ALL_TABLES.filter(t => {
+    if (!t.yoshitsuSub) return true;
+    if (split) return true;
+    // 分割を解除した後でも、使用中の洋室が画面から消えてしまわないようにする
+    const td = state && state.tables ? state.tables[t.id] : null;
+    return !!(td && td.occupied);
+  }).map(t => {
+    // 分割中は「洋室」を「洋室1」と表示する
+    if (split && t.id === 'YOSHITSU') return { ...t, name:'洋室1' };
+    return t;
+  });
+}
+Object.defineProperty(window, 'DEFAULT_TABLES', {
+  configurable: true,
+  get() {
+    try { return buildActiveTableList(); }
+    catch (e) { return ALL_TABLES.filter(t => !t.yoshitsuSub); }
+  },
+});
+
+// 全テーブルの保存データを用意する（不足分のみ追加）。
+// 洋室2〜6も最初から枠だけ作っておき、分割の切替で入れ物が無くて落ちることを防ぐ。
+function ensureTableRecords() {
+  if (!state.tables) state.tables = {};
+  ALL_TABLES.forEach(t => {
+    if (!state.tables[t.id]) {
+      state.tables[t.id] = { occupied:false, guests:0, castIds:[], castNoms:{}, startedAt:null, endsAt:null, setCount:0, memo:'' };
+    }
+  });
+}
+
+// 洋室の分割を切り替える（フロア画面の「＋ 洋室を分ける」ボタン）
+function toggleYoshitsuSplit() {
+  const on = isYoshitsuSplit();
+  if (on) {
+    const busy = YOSHITSU_SUB_IDS.filter(id => state.tables[id] && state.tables[id].occupied);
+    if (busy.length) {
+      alert('使用中の洋室があります：' + busy.map(id => getTableName(id)).join('・')
+        + '\n退店処理をしてから1組に戻してください。');
+      return;
+    }
+    if (!confirm('洋室を通常の1組に戻しますか？')) return;
+  }
+  state.yoshitsuSplit = { on: !on, _u: Date.now() };
+  ensureTableRecords();
+  persistSave();
+  // 他の端末にもすぐ反映させる（卓が増減するため、取りこぼすと混乱する）
+  try { saveToServerAssured(2); } catch(e) {}
+  renderFloor();
+  showToast(!on ? '洋室を1〜6に分けました' : '洋室を1組に戻しました', 'normal');
+}
+function updateYoshitsuSplitBtn() {
+  const btn = document.getElementById('yoshitsuSplitBtn');
+  if (!btn) return;
+  btn.textContent = isYoshitsuSplit() ? '− 洋室を1組に戻す' : '＋ 洋室を分ける';
+}
 const SET_MINUTES = 60;            // 1セット = 60分
 const ALERT_15_MIN = 15;           // 残りこの分数で1次アラート
 const ALERT_10_MIN = 10;           // 残りこの分数で延長確認
@@ -3178,9 +3279,21 @@ const ALERT_10_MIN = 10;           // 残りこの分数で延長確認
 // ===== アプリバージョン & リリースノート =====
 // 新リリース時は APP_VERSION を上げ、RELEASE_NOTES の先頭に追記する。
 // 起動時に LS_LAST_SEEN_VERSION より新しければポップアップで通知する。
-const APP_VERSION = '2026.08.29';
+const APP_VERSION = '2026.08.30';
 const LS_LAST_SEEN_VERSION = 'tao_lite_last_seen_version';
 const RELEASE_NOTES = [
+  {
+    version: '2026.08.30',
+    date: '2026-08-30',
+    title: '🛋 洋室を1〜6に分けられるようにしました',
+    items: [
+      '普段はこれまで通り「洋室」1組のままです',
+      'フロア画面の「個室」の横にある「＋ 洋室を分ける」を押すと、洋室1〜6の6卓になります。繁忙期の相席にお使いください',
+      '分割中は個室エリアが2列になり、和室が横幅いっぱいに表示されます',
+      '「− 洋室を1組に戻す」で元に戻ります。使用中の洋室がある間は戻せません（先に退店処理をしてください）',
+      '分割の状態は全端末に同期されます'
+    ]
+  },
   {
     version: '2026.08.29',
     date: '2026-08-29',
@@ -4350,6 +4463,7 @@ const state = {
   inventoryItems: [], // 在庫品目 {id, name, category, qty, sortOrder, _created, _updated, removed}
   stocktakes: [],      // 棚卸し記録 {id, date, note, items:[{itemId,name,category,qty}], _created, _updated, removed}
   ngList: [],         // NGリスト {id, dir:'c2k'|'k2c', castId, custId, reason, _created, _updated, removed}
+  yoshitsuSplit: { on:false, _u:0 },  // 洋室の分割（繁忙期の相席用）。_u=更新時刻で端末間をマージ
   weekOffset: 0,
 };
 
@@ -5180,12 +5294,7 @@ function initApp() {
     } catch(e) { console.warn('stale table check failed', e); }
   }
   // テーブル初期化（不足分のみ追加）
-  if (!state.tables) state.tables = {};
-  DEFAULT_TABLES.forEach(t => {
-    if (!state.tables[t.id]) {
-      state.tables[t.id] = { occupied:false, guests:0, castIds:[], castNoms:{}, startedAt:null, endsAt:null, setCount:0, memo:'' };
-    }
-  });
+  ensureTableRecords();
   renderFloor();
   // サーバー設定があれば自動接続
   loadServerConfigUI();
@@ -5270,9 +5379,16 @@ function renderFloor() {
   const priv = document.getElementById('tablesPrivate');
   normal.innerHTML = '';
   priv.innerHTML = '';
+  // 洋室の分割中は個室エリアを2列にして、和室を横幅いっぱいに置く
+  const ysSplit = isYoshitsuSplit();
+  priv.classList.toggle('split', ysSplit);
+  const floorLayout = document.querySelector('#page-floor .floor-layout');
+  if (floorLayout) floorLayout.classList.toggle('private-split', ysSplit);
+  updateYoshitsuSplitBtn();
   DEFAULT_TABLES.forEach(t => {
     const tdata = state.tables[t.id] || { occupied:false, guests:0, castIds:[], startedAt:null, memo:'' };
     const card = buildTableCard(t, tdata);
+    if (t.id === 'WASHITSU') card.classList.add('washitsu-card');
     if (t.type === 'private') priv.appendChild(card);
     else normal.appendChild(card);
   });
@@ -5945,7 +6061,8 @@ function extendTable(tableId, addMin, opts) {
 }
 
 function getTableName(id) {
-  const t = DEFAULT_TABLES.find(x => x.id === id);
+  const t = DEFAULT_TABLES.find(x => x.id === id)
+         || ALL_TABLES.find(x => x.id === id);   // 分割解除中の洋室2〜6も名前を引けるように
   return t ? t.name : id;
 }
 
@@ -13892,6 +14009,7 @@ function exportBackup() {
     castOff: state.castOff || {},
     inventoryItems: state.inventoryItems || [],
     ngList: state.ngList || [],
+    yoshitsuSplit: state.yoshitsuSplit || { on:false, _u:0 },
     stocktakes: state.stocktakes || [],
     _exportedAt: Date.now()
   };
@@ -13927,6 +14045,7 @@ function importBackup(e) {
     if (Array.isArray(data.inventoryItems)) state.inventoryItems = data.inventoryItems;
     if (Array.isArray(data.stocktakes)) state.stocktakes = data.stocktakes;
     if (Array.isArray(data.ngList)) state.ngList = data.ngList;
+    if (data.yoshitsuSplit && typeof data.yoshitsuSplit === 'object') state.yoshitsuSplit = data.yoshitsuSplit;
       persistSave();
       alert('復元しました');
       location.reload();
@@ -14402,6 +14521,14 @@ function applyServerData(payload) {
     });
   }
   // 棚卸し記録：IDベース（基本追記のみ、削除はremovedフラグで判定）
+  // 洋室の分割状態：更新時刻が新しい方を採用
+  if (payload.yoshitsuSplit && typeof payload.yoshitsuSplit === 'object') {
+    const curYs = state.yoshitsuSplit || { on:false, _u:0 };
+    if ((payload.yoshitsuSplit._u || 0) > (curYs._u || 0)) {
+      state.yoshitsuSplit = { on: !!payload.yoshitsuSplit.on, _u: payload.yoshitsuSplit._u || 0 };
+      ensureTableRecords();
+    }
+  }
   // NGリスト：IDベース（_updated比較、削除はremovedフラグ）
   if (Array.isArray(payload.ngList)) {
     if (!Array.isArray(state.ngList)) state.ngList = [];
@@ -14571,6 +14698,7 @@ function buildSaveData() {
     castOff: state.castOff || {},
     inventoryItems: state.inventoryItems || [],
     ngList: state.ngList || [],
+    yoshitsuSplit: state.yoshitsuSplit || { on:false, _u:0 },
     stocktakes: state.stocktakes || [],
     _updatedAt: Date.now(),
     _lastWriter: getDeviceLabel(),       // 最後に書き込んだ端末の表示名
@@ -14772,6 +14900,14 @@ function mergeServerPayload(payload) {
         if ((ri._updated || 0) >= (state.inventoryItems[idx]._updated || 0)) state.inventoryItems[idx] = ri;
       } else state.inventoryItems.push(ri);
     });
+  }
+  // 洋室の分割状態：更新時刻が新しい方を採用
+  if (payload.yoshitsuSplit && typeof payload.yoshitsuSplit === 'object') {
+    const curYs = state.yoshitsuSplit || { on:false, _u:0 };
+    if ((payload.yoshitsuSplit._u || 0) > (curYs._u || 0)) {
+      state.yoshitsuSplit = { on: !!payload.yoshitsuSplit.on, _u: payload.yoshitsuSplit._u || 0 };
+      ensureTableRecords();
+    }
   }
   // NGリスト：IDベース（_updated比較、削除はremovedフラグ）
   if (Array.isArray(payload.ngList)) {
@@ -15320,6 +15456,7 @@ try {
     castOff: state.castOff || {},
     inventoryItems: state.inventoryItems || [],
     ngList: state.ngList || [],
+    yoshitsuSplit: state.yoshitsuSplit || { on:false, _u:0 },
     stocktakes: state.stocktakes || [],
     _updatedAt: Date.now()
   }));
